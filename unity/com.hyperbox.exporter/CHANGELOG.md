@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+- Skybox in HDR: the sky is now saved as a Radiance `.hdr` panorama (`<name>_models/sky.hdr`)
+  instead of an 8-bit PNG, so the sun and bright sky stay brighter than white. HyperBox Web
+  sets it as the film's sky automatically and lights the scene from it (sun direction, colour
+  and reflections), like a photographed HDRI. Falls back to a PNG on machines without float
+  render targets.
+- Sharper skies: HDRI panoramas and cubemaps of 4K or more are captured at 4096×2048.
+- HDRP: skies set in a Volume (HDRI Sky, Physically Based Sky, Gradient Sky) are captured too,
+  even with no skybox material in the Lighting window; physical-unit skies are scaled to a
+  normal brightness.
+- With "Sky, fog and lighting" off, the warning now says that's why the sky was left out.
+
 ## 0.5.1
 - Also published as a download on hyperboxstudio.com/exporters/ (Add package from tarball),
   next to the HyperBox exporters for Godot and three.js. HyperBox Web now draws the captured

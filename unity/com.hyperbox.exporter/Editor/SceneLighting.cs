@@ -11,7 +11,7 @@ using Object = UnityEngine.Object;
 namespace HyperBox.Export
 {
     /// <summary>
-    /// Reads a scene's world lighting for HyperBox: the skybox (captured as a panorama image),
+    /// Reads a scene's world lighting for HyperBox: the skybox (captured as an HDR panorama),
     /// ambient light, fog, post-processing (URP / HDRP volumes and the Post Processing Stack v2,
     /// read by reflection so the package needs none of them) and whether the scene was lit with
     /// baked lighting. Writes into FilmSpec and adds plain-language lines to `report`.
@@ -36,14 +36,14 @@ namespace HyperBox.Export
         public static double LightEnergy(double intensity) =>
             GammaColorSpace ? Math.Pow(Math.Max(0, intensity), 2.2) : intensity;
 
-        public static void Collect(FilmSpec spec, IList<GameObject> roots, string skyFolder, string skyRelPath, List<string> report, List<string> warnings)
+        public static void Collect(FilmSpec spec, IList<GameObject> roots, string skyFolder, string skyRelBase, List<string> report, List<string> warnings)
         {
             var pipeline = CurrentPipeline();
             report.Add($"Render pipeline: {PipelineName(pipeline)}, {(GammaColorSpace ? "Gamma" : "Linear")} colour space.");
             if (GammaColorSpace)
                 report.Add("Light intensities were converted from Gamma to Linear space (HyperBox lights in Linear).");
 
-            CollectSky(spec, skyFolder, skyRelPath, report, warnings);
+            CollectSky(spec, skyFolder, skyRelBase, report, warnings);
             CollectAmbient(spec, report);
             CollectFog(spec, roots, report);
             CollectPostProcessing(spec, roots, pipeline, report);
@@ -55,24 +55,39 @@ namespace HyperBox.Export
 
         // ------------------------------------------------------------------ sky
 
-        static void CollectSky(FilmSpec spec, string folder, string relPath, List<string> report, List<string> warnings)
+        /// <summary>
+        /// The skybox as a panorama next to the models: an HDR .hdr (so the sun stays brighter than
+        /// white and HyperBox lights the scene from the sky, like a photographed HDRI), or a PNG
+        /// when this machine can't render to a float target. `relBase` is the path without an
+        /// extension. HDRP keeps its sky in a volume rather than RenderSettings.skybox, so there
+        /// the capture runs whenever the camera draws something.
+        /// </summary>
+        static void CollectSky(FilmSpec spec, string folder, string relBase, List<string> report, List<string> warnings)
         {
             var skybox = RenderSettings.skybox;
-            if (skybox == null)
+            var hdrp = CurrentPipeline() == Pipeline.Hdrp;
+            if (skybox == null && !hdrp)
             {
                 report.Add("Sky: the scene has no skybox, so HyperBox picks a preset sky from the sun's height.");
                 return;
             }
+            var what = skybox != null ? $"the skybox (\"{skybox.shader.name}\")" : "the HDRP volume sky";
             try
             {
-                var path = Path.Combine(folder, Path.GetFileName(relPath));
-                if (CaptureSky(path))
+                var width = PanoramaWidth(skybox);
+                var hdr = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf);
+                var rel = relBase + (hdr ? ".hdr" : ".png");
+                var path = Path.Combine(folder, Path.GetFileName(rel));
+                var outcome = CaptureSky(path, hdr, width);
+                if (outcome != null)
                 {
-                    spec.SkyTexture = relPath;
-                    report.Add($"Sky: captured the skybox (\"{skybox.shader.name}\") as a panorama image.");
+                    spec.SkyTexture = rel;
+                    report.Add($"Sky: captured {what} as a {width}×{width / 2} {(hdr ? "HDR" : "PNG")} panorama{outcome}. HyperBox shows it and lights the scene from it.");
                     return;
                 }
-                warnings.Add("The skybox rendered as plain black (this pipeline may not support capturing it), so HyperBox uses a preset sky instead.");
+                warnings.Add(skybox == null
+                    ? "The HDRP sky rendered as plain black, so HyperBox picks a preset sky instead."
+                    : "The skybox rendered as plain black (this pipeline may not support capturing it), so HyperBox uses a preset sky instead.");
             }
             catch (Exception e)
             {
@@ -81,14 +96,39 @@ namespace HyperBox.Export
             }
         }
 
-        /// <summary>Renders the skybox in six directions and writes a 2048×1024 panorama PNG. False if
-        /// nothing was drawn.</summary>
-        public static bool CaptureSky(string pngPath, int faceSize = 768, int width = 2048)
+        /// <summary>Panorama width: 2048, or up to 4096 for a sharper source (an HDRI panorama or a
+        /// cubemap), so a photographed sky keeps its detail.</summary>
+        static int PanoramaWidth(Material skybox)
         {
+            var src = 0;
+            if (skybox != null)
+            {
+                foreach (var prop in new[] { "_MainTex", "_Tex" })
+                {
+                    if (!skybox.HasProperty(prop)) continue;
+                    var t = skybox.GetTexture(prop);
+                    if (t is Cubemap) src = Math.Max(src, t.width * 4);
+                    else if (t != null) src = Math.Max(src, t.width);
+                }
+            }
+            return src >= 4096 ? 4096 : 2048;
+        }
+
+        /// <summary>Renders the sky in six directions and writes it as one equirectangular panorama
+        /// (`hdr`: Radiance .hdr in linear light, else an sRGB PNG). Null if nothing was drawn,
+        /// otherwise a note for the report ("" or how it was adjusted).</summary>
+        public static string CaptureSky(string path, bool hdr, int width = 2048)
+        {
+            // A cube face covering 90° needs about width / π pixels to match the panorama's detail.
+            var faceSize = Math.Max(512, Math.Min(2048, (int)Math.Ceiling(width / Math.PI)));
             var go = new GameObject("HyperBoxSkyCapture") { hideFlags = HideFlags.HideAndDontSave };
-            var rt = new RenderTexture(faceSize, faceSize, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-            var read = new Texture2D(faceSize, faceSize, TextureFormat.RGBA32, false);
+            var rt = hdr
+                ? new RenderTexture(faceSize, faceSize, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                : new RenderTexture(faceSize, faceSize, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            var read = new Texture2D(faceSize, faceSize, hdr ? TextureFormat.RGBAHalf : TextureFormat.RGBA32, false, hdr);
             var previous = RenderTexture.active;
+            // In Gamma colour space even a float target holds gamma-encoded values.
+            var toLinear = hdr && GammaColorSpace;
             try
             {
                 var cam = go.AddComponent<Camera>();
@@ -99,7 +139,7 @@ namespace HyperBox.Export
                 cam.aspect = 1;
                 cam.nearClipPlane = 0.1f;
                 cam.farClipPlane = 1000;
-                cam.allowHDR = false;
+                cam.allowHDR = hdr;
                 cam.allowMSAA = false;
                 cam.targetTexture = rt;
 
@@ -114,14 +154,14 @@ namespace HyperBox.Export
                     RenderTexture.active = rt;
                     read.ReadPixels(new Rect(0, 0, faceSize, faceSize), 0, 0);
                     read.Apply();
-                    var px = read.GetPixels32();
+                    var px = read.GetPixels();
                     var rgb = new float[faceSize * faceSize * 3];
                     for (var i = 0; i < px.Length; i++)
                     {
-                        rgb[i * 3] = px[i].r / 255f;
-                        rgb[i * 3 + 1] = px[i].g / 255f;
-                        rgb[i * 3 + 2] = px[i].b / 255f;
-                        if (!lit && (px[i].r > 2 || px[i].g > 2 || px[i].b > 2)) lit = true;
+                        float r = px[i].r, g = px[i].g, b = px[i].b;
+                        if (toLinear) { r = Mathf.GammaToLinearSpace(r); g = Mathf.GammaToLinearSpace(g); b = Mathf.GammaToLinearSpace(b); }
+                        rgb[i * 3] = r; rgb[i * 3 + 1] = g; rgb[i * 3 + 2] = b;
+                        if (!lit && (r > 0.004f || g > 0.004f || b > 0.004f)) lit = true;
                     }
                     var t = go.transform;
                     faces.Add(new SkyFace
@@ -130,23 +170,30 @@ namespace HyperBox.Export
                         TanHalfFov = Math.Tan(cam.fieldOfView * Math.PI / 360), Size = faceSize, Rgb = rgb,
                     });
                 }
-                if (!lit) return false;
+                if (!lit) return null;
 
                 var height = width / 2;
+                Directory.CreateDirectory(Path.GetDirectoryName(path) ?? ".");
+                if (hdr)
+                {
+                    var pano = SkyResample.ToEquirectFloat(faces, width, height);
+                    var note = SkyResample.NormalizePhysical(pano);
+                    File.WriteAllBytes(path, RadianceHdr.Write(pano, width, height));
+                    return note;
+                }
                 var bytes = SkyResample.ToEquirect(faces, width, height);
-                var pano = new Texture2D(width, height, TextureFormat.RGB24, false);
+                var png = new Texture2D(width, height, TextureFormat.RGB24, false);
                 try
                 {
-                    pano.LoadRawTextureData(bytes);
-                    pano.Apply();
-                    Directory.CreateDirectory(Path.GetDirectoryName(pngPath) ?? ".");
-                    File.WriteAllBytes(pngPath, pano.EncodeToPNG());
+                    png.LoadRawTextureData(bytes);
+                    png.Apply();
+                    File.WriteAllBytes(path, png.EncodeToPNG());
                 }
                 finally
                 {
-                    Object.DestroyImmediate(pano);
+                    Object.DestroyImmediate(png);
                 }
-                return true;
+                return "";
             }
             finally
             {

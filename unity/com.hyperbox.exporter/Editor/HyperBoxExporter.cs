@@ -190,7 +190,7 @@ namespace HyperBox.Export
             {
                 // The whole scene's lighting, even when only a selection is exported.
                 var sceneRoots = UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects();
-                SceneLighting.Collect(spec, sceneRoots, modelsDir, modelsDirName + "/sky.png", result.Report, warnings);
+                SceneLighting.Collect(spec, sceneRoots, modelsDir, modelsDirName + "/sky", result.Report, warnings);
                 if (spec.SkyTexture != null) result.Written.Add(spec.SkyTexture);
                 spec.Notes += " Lighting from Unity: " + string.Join(" ", result.Report);
             }
@@ -615,7 +615,7 @@ namespace HyperBox.Export
                 spec.FogColor = new double[] { fc.r, fc.g, fc.b };
             }
             if (RenderSettings.skybox != null)
-                warnings.Add("The skybox isn't carried over; HyperBox uses a procedural sky (day, sunset, night or overcast).");
+                warnings.Add("The skybox wasn't exported because \"Sky, fog and lighting\" is off; turn it on to bring the sky into HyperBox.");
         }
 
         static UnityXform Xform(Transform t, bool withScale)

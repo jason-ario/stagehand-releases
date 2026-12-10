@@ -51,9 +51,11 @@ To make a clip pack quickly, select clips in the Project window, right-click and
 - **Lights:** the first directional light becomes HyperBox's sun. Point and spot lights become
   light actors. Lights inside models are pulled out as separate actors. In a Gamma colour space
   project, intensities are converted to Linear.
-- **Sky:** the skybox (procedural, HDRI, 6-sided or a custom shader) is rendered in six
-  directions and saved as a panorama image (`<name>_models/sky.png`). HyperBox shows it and
-  lights the scene with it. It's a still image, so it won't follow later sun changes in
+- **Sky:** the skybox (procedural, HDRI, 6-sided, cubemap, a custom shader, or an HDRP volume
+  sky) is rendered in six directions and saved as an HDR panorama (`<name>_models/sky.hdr`;
+  4096×2048 for 4K+ HDRIs, else 2048×1024). HyperBox sets it as the film's sky automatically and
+  lights the scene with it, sun and reflections included. Machines without float render
+  targets get a PNG instead. It's a still image, so it won't follow later sun changes in
   HyperBox. Applying a look with lighting swaps it for the look's sky.
 - **Ambient light:** from the skybox, a flat colour, or a gradient (averaged into one colour),
   with its intensity.
@@ -118,8 +120,8 @@ and `unity/tests` checks it against Godot.
 
 ## Development
 
-`Coords.cs`, `FilmBuilder.cs`, `FilmJson.cs`, `GlbPatch.cs`, `GltfJson.cs`, `MaterialFixes.cs` and
-`SkyResample.cs` don't use UnityEngine. `dotnet run --project unity/tests` checks them and compares `unity/tests/fixtures.json`
+`Coords.cs`, `FilmBuilder.cs`, `FilmJson.cs`, `GlbPatch.cs`, `GltfJson.cs`, `MaterialFixes.cs`,
+`SkyResample.cs` and `RadianceHdr.cs` don't use UnityEngine. `dotnet run --project unity/tests` checks them and compares `unity/tests/fixtures.json`
 (run it with `-- --write` after a change). HyperBox's tests read that file:
 `app/tests/unity_import_test.gd` and `server/unity-export.test.js`.
 `app/tests/unity_materials_test.gd` loads GLBs written the way the exporter patches them
