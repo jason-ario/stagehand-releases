@@ -34,11 +34,15 @@ namespace HyperBox.Export
         public bool SkipHidden = true;
         /// <summary>Also leave out objects hidden with the Scene view's eye icon.</summary>
         public bool SkipSceneViewHidden = false;
+        /// <summary>Also write a one-file .hyperbox package (film + models) for HyperBox Web.</summary>
+        public bool WritePackage = true;
     }
 
     public class ExportResult
     {
         public string FilmPath;
+        /// <summary>The .hyperbox package for HyperBox Web, when one was written.</summary>
+        public string PackagePath;
         public int Actors;
         public int Files;
         public List<string> Warnings = new List<string>();
@@ -200,6 +204,13 @@ namespace HyperBox.Export
             var doc = FilmBuilder.Build(spec, warnings);
             result.FilmPath = Path.Combine(o.OutputFolder, Coords.FileName(o.FilmName, new HashSet<string>()) + ".film.json");
             File.WriteAllText(result.FilmPath, FilmJson.Write(doc));
+            if (o.WritePackage)
+            {
+                EditorUtility.DisplayProgressBar("Export to HyperBox", "Packing for HyperBox Web", 1);
+                try { result.PackagePath = HyperBoxPackage.Write(result.FilmPath, result.Written); }
+                catch (Exception e) { warnings.Add("The HyperBox Web package could not be written: " + e.Message); }
+                finally { EditorUtility.ClearProgressBar(); }
+            }
             result.Actors = spec.Models.Count + spec.Lights.Count;
             result.Files = result.Written.Count;
             return result;

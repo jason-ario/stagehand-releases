@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+- Also published as a download on hyperboxstudio.com/exporters/ (Add package from tarball),
+  next to the HyperBox exporters for Godot and three.js. HyperBox Web now draws the captured
+  skybox (`environment.sky_texture`).
+
+## 0.5.0
+- HyperBox Web: exporting a film also writes one `.hyperbox` package (the film plus its
+  models, textures and sky) next to the `.film.json`. Drag it onto HyperBox Web in the browser
+  (hyperboxstudio.com/studio) or open it with File → Open. "HyperBox Web package" in the
+  export window turns it off.
+
 ## 0.4.0
 - Cutout and transparent materials: foliage, leaves, grass cards, fences and glass keep their
   alpha whatever the shader (SpeedTree, Tree Creator, Shader Graph, asset-store shaders):

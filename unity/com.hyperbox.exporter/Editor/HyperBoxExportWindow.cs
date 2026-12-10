@@ -30,6 +30,7 @@ namespace HyperBox.Export
         [SerializeField] int fps = 30;
         [SerializeField] bool includeLighting = true;
         [SerializeField] bool includeTerrain = true;
+        [SerializeField] bool writePackage = true;
         [SerializeField] int maxTrees = 3000;
         [SerializeField] bool skipHidden = true;
         [SerializeField] bool skipSceneViewHidden = false;
@@ -147,6 +148,7 @@ namespace HyperBox.Export
             fps = Mathf.Clamp(EditorGUILayout.IntField("Frames per second", fps), 1, 240);
             includeLighting = EditorGUILayout.Toggle(new GUIContent("Sky, fog and lighting", "Capture the skybox as an image, and carry over ambient light, fog, post-processing (tonemapping, exposure, bloom, colour) and bounce light for baked scenes."), includeLighting);
             includeTerrain = EditorGUILayout.Toggle(new GUIContent("Terrain", "Export terrains as meshes with their painted layers baked into a texture, plus their trees."), includeTerrain);
+            writePackage = EditorGUILayout.Toggle(new GUIContent("HyperBox Web package", "Also write one .hyperbox file holding the film and its models. Drag it onto HyperBox Web in your browser (hyperboxstudio.com/studio)."), writePackage);
             if (includeTerrain)
                 maxTrees = Mathf.Max(0, EditorGUILayout.IntField(new GUIContent("Max trees per terrain", "Trees beyond this are thinned out evenly (0 = no trees)."), maxTrees));
             if (mode == Mode.SelectionAsFilm)
@@ -207,9 +209,11 @@ namespace HyperBox.Export
                             MaxTrees = maxTrees,
                             SkipHidden = skipHidden,
                             SkipSceneViewHidden = skipSceneViewHidden,
+                            WritePackage = writePackage,
                         };
                         result = HyperBoxExporter.ExportFilm(roots, options, filmName);
-                        Report(result, $"Wrote {Path.GetFileName(result.FilmPath)} with {result.Actors} actor(s) and {result.Files} model file(s). Open it in HyperBox with Open….");
+                        Report(result, $"Wrote {Path.GetFileName(result.FilmPath)} with {result.Actors} actor(s) and {result.Files} model file(s). Open it in HyperBox with Open…."
+                            + (result.PackagePath != null ? $" For HyperBox Web, drag {Path.GetFileName(result.PackagePath)} onto the browser window." : ""));
                         break;
                     }
                     case Mode.SelectionAsModels:

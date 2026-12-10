@@ -15,6 +15,9 @@ Unity 2021.3 or newer, with the Built-in Render Pipeline or URP. HDRP scenes exp
    `https://github.com/jason-ario/stagehand-releases.git?path=/unity/com.hyperbox.exporter`.
    That is HyperBox's public downloads repo, so no GitHub sign-in is needed. To stay on one
    version, add its tag to the end of the URL, e.g. `#exporter-v0.4.0`.
+   Or download `hyperbox-unity-exporter.tgz` from https://hyperboxstudio.com/exporters/ and
+   choose **+ → Add package from tarball…** (keep the file inside your project, e.g. in a
+   `Packages/` folder, so the path still works on other computers).
 
 ## Use
 
