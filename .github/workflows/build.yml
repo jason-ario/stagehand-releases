@@ -1,21 +1,26 @@
-# Builds HyperBox for macOS and Windows from the private FilmStudio repo and publishes them
-# as a release here. It lives in this public repo because GitHub Actions is free for public
-# repos. Logs and the files below are public; the source is checked out, built and thrown away.
+# Builds the HyperBox desktop app (FilmStudio's desktop/ folder) for macOS and Windows from the
+# private FilmStudio repo and publishes it as a release here. It lives in this public repo
+# because GitHub Actions is free for public repos. Logs and the files below are public; the
+# source is checked out, built and thrown away.
 #
-#   Run: Actions → Build and release → Run workflow → version (e.g. v0.2.0)
+# The desktop app is HyperBox Web (hyperboxstudio.com/studio/) in its own window, so the
+# studio inside it updates with the site. A release is only needed when desktop/ changes.
+#
+#   Run: Actions → Build and release → Run workflow → version (e.g. v1.0.0)
 #
 # Publishes:
-#   HyperBox-Setup.exe     Windows installer (installer/hyperbox.iss: Start menu, optional
-#                          desktop shortcut, uninstaller; per-user, no admin prompt)
-#   HyperBox-macOS.dmg     macOS disk image: drag HyperBox to Applications
-#   HyperBox-Windows.zip / HyperBox-macOS.zip   the same apps without an installer
+#   HyperBox-Setup.exe     Windows installer (Start menu + desktop shortcut, uninstaller;
+#                          per-user, no admin prompt)
+#   HyperBox-macOS.dmg     macOS disk image (Apple Silicon and Intel): drag HyperBox to Applications
+#   HyperBox-macOS.zip     the same Mac app without the disk image
 #
-# Secret (this repo → Settings → Secrets and variables → Actions):
+# Secrets (this repo → Settings → Secrets and variables → Actions):
 #   SOURCE_TOKEN  fine-grained token with "Contents: Read-only" on jason-ario/FilmStudio only.
+# Optional, to sign and notarize the Mac app (without them it is ad-hoc signed and macOS asks
+# people to right-click → Open the first time):
+#   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD   Developer ID Application certificate (.p12, base64)
+#   ASC_KEY_P8_BASE64, ASC_KEY_ID, ASC_ISSUER_ID App Store Connect API key, for notarization
 # Publishing uses this repo's own GITHUB_TOKEN.
-#
-# Debug templates on purpose: release templates skip runtime script checks, so errors in
-# Claude's run_script code would not reach Claude (see app/scripts/script_runner.gd).
 
 name: Build and release
 
@@ -23,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (e.g. v0.2.0)"
+        description: "Version to publish (e.g. v1.0.0)"
         required: true
       ref:
         description: "FilmStudio branch, tag or commit to build"
@@ -35,21 +40,26 @@ permissions:
 concurrency:
   group: release-${{ github.event.inputs.version }}
 
-env:
-  GODOT_VERSION: "4.5.1"
-
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-latest
+            target: mac
+          - os: windows-latest
+            target: win
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Version
         id: v
+        shell: bash
         run: |
           V="${{ github.event.inputs.version }}"; V="v${V#v}"
           echo "tag=$V" >> "$GITHUB_OUTPUT"; echo "num=${V#v}" >> "$GITHUB_OUTPUT"
 
       - name: Check out FilmStudio
-        id: checkout
         uses: actions/checkout@v4
         with:
           repository: jason-ario/FilmStudio
@@ -57,133 +67,107 @@ jobs:
           token: ${{ secrets.SOURCE_TOKEN }}
           path: src
           persist-credentials: false
+          sparse-checkout: desktop
 
-      - name: Source commit
-        id: sha
-        run: echo "sha=$(git -C src rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Install Godot and the macOS/Windows export templates
-        run: |
-          set -e
-          B="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          curl -sSL -o g.zip "$B/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          curl -sSL -o t.tpz "$B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-          unzip -q g.zip && sudo mv Godot_v*_linux.x86_64 /usr/local/bin/godot
-          T="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          mkdir -p "$T"
-          unzip -q -j t.tpz 'templates/macos.zip' 'templates/windows_*_x86_64*' 'templates/version.txt' -d "$T"
-          rm g.zip t.tpz
-
-      - name: Stamp version
-        working-directory: src/app
-        run: |
-          N=${{ steps.v.outputs.num }}
-          sed -i -E "s/^(application\/(short_)?version)=.*/\1=\"$N\"/; s/^(application\/(file|product)_version)=.*/\1=\"$N.0\"/" export_presets.cfg
-          grep -E "version=" export_presets.cfg
-
-      - name: Export
-        working-directory: src/app
-        run: |
-          set -e
-          godot --headless --path . --import >/dev/null 2>&1 || true
-          mkdir -p ../build/release/mac ../build/release/win
-          godot --headless --path . --export-debug "macOS" ../build/release/mac/HyperBox.zip
-          godot --headless --path . --export-debug "Windows Desktop" ../build/release/win/HyperBox.exe
-          test -s ../build/release/mac/HyperBox.zip && test -s ../build/release/win/HyperBox.exe
-
-      - name: Keep the exports for the installer jobs
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: exports
+          node-version: 22
+
+      - name: Install
+        working-directory: src/desktop
+        shell: bash
+        run: |
+          npm ci
+          npm version "${{ steps.v.outputs.num }}" --no-git-tag-version --allow-same-version
+          npm test
+
+      - name: Mac signing keys (when the secrets are set)
+        if: matrix.target == 'mac'
+        shell: bash
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P8: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          if [ -n "$P12" ]; then
+            echo "CSC_LINK=$P12" >> "$GITHUB_ENV"
+            echo "signed=1" >> "$GITHUB_ENV"
+          else
+            echo "No Developer ID certificate: ad-hoc signing (people right-click → Open the first time)."
+          fi
+          if [ -n "$P8" ]; then
+            echo "$P8" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+            echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build
+        working-directory: src/desktop
+        shell: bash
+        env:
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          if [ "${{ matrix.target }}" = "mac" ]; then
+            if [ "${signed:-}" = "1" ]; then
+              npx electron-builder --mac --publish never
+            else
+              CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac --publish never -c.mac.identity=- -c.mac.notarize=false
+            fi
+            V="${{ steps.v.outputs.num }}"
+            mv "dist/HyperBox-$V-mac-universal.zip" dist/HyperBox-macOS.zip
+            hdiutil verify dist/HyperBox-macOS.dmg
+          else
+            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --win --publish never
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
           path: |
-            src/build/release/mac/HyperBox.zip
-            src/build/release/win/HyperBox.exe
-          retention-days: 3
-
-    outputs:
-      tag: ${{ steps.v.outputs.tag }}
-      num: ${{ steps.v.outputs.num }}
-      sha: ${{ steps.sha.outputs.sha }}
-
-  windows-installer:
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: exports
-          path: exports
-      - name: Build the installer (Inno Setup)
-        shell: pwsh
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          $exe = (Resolve-Path "exports/win/HyperBox.exe").Path
-          & $iscc "/DAppVersion=${{ needs.build.outputs.num }}" "/DSourceExe=$exe" "/DOutDir=$PWD\dist" installer\hyperbox.iss
-          if (-not (Test-Path dist\HyperBox-Setup.exe)) { throw "installer missing" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-installer
-          path: dist/HyperBox-Setup.exe
-          retention-days: 3
-
-  mac-dmg:
-    needs: build
-    runs-on: macos-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: exports
-          path: exports
-      - name: Build the disk image
-        run: |
-          set -e
-          mkdir -p stage dist
-          ditto -x -k exports/mac/HyperBox.zip stage
-          APP=$(find stage -maxdepth 2 -name "*.app" -type d | head -1)
-          test -n "$APP"
-          [ "$(basename "$APP")" = "HyperBox.app" ] || mv "$APP" stage/HyperBox.app
-          ln -s /Applications stage/Applications
-          hdiutil create -volname "HyperBox" -srcfolder stage -fs HFS+ -format UDZO -ov dist/HyperBox-macOS.dmg
-          hdiutil verify dist/HyperBox-macOS.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-dmg
-          path: dist/HyperBox-macOS.dmg
+            src/desktop/dist/HyperBox-Setup.exe
+            src/desktop/dist/HyperBox-macOS.dmg
+            src/desktop/dist/HyperBox-macOS.zip
+          if-no-files-found: ignore
           retention-days: 3
 
   publish:
-    needs: [build, windows-installer, mac-dmg]
+    needs: build
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jason-ario/FilmStudio
+          ref: ${{ github.event.inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+          sparse-checkout: desktop
       - uses: actions/download-artifact@v4
         with:
           path: got
       - name: Package
         run: |
           mkdir dist
-          cp got/windows-installer/HyperBox-Setup.exe dist/
-          cp got/mac-dmg/HyperBox-macOS.dmg dist/
-          cp got/exports/mac/HyperBox.zip dist/HyperBox-macOS.zip
-          (cd got/exports/win && zip -q ../../../dist/HyperBox-Windows.zip HyperBox.exe)
+          cp got/win/HyperBox-Setup.exe got/mac/HyperBox-macOS.dmg got/mac/HyperBox-macOS.zip dist/
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -la dist
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
-          SHA: ${{ needs.build.outputs.sha }}
+          VERSION: ${{ github.event.inputs.version }}
         run: |
+          TAG="v${VERSION#v}"
+          SHA=$(git -C src rev-parse --short HEAD)
           cat > notes.md <<NOTES
           HyperBox $TAG for Windows 10/11 (64-bit) and macOS 11+ (Apple Silicon and Intel).
 
-          **Windows:** run **HyperBox-Setup.exe**. If SmartScreen appears, choose **More info → Run anyway** (the installer isn't code-signed yet). It installs for your account, adds HyperBox to the Start menu and can be removed from Settings → Apps.
+          **Windows:** run **HyperBox-Setup.exe**. If SmartScreen appears, choose **More info → Run anyway** (the installer isn't code-signed yet).
 
-          **macOS:** open **HyperBox-macOS.dmg** and drag HyperBox to Applications. The first time, right-click HyperBox and choose **Open** (the app isn't notarized yet).
+          **macOS:** open **HyperBox-macOS.dmg** and drag HyperBox to Applications. If macOS says it can't check the app, right-click HyperBox and choose **Open** the first time.
 
-          The .zip files are the same apps without an installer. Rendering to video needs FFmpeg; HyperBox offers to install it the first time you render.
+          Sign in with your HyperBox account. The studio inside the app updates by itself; the app tells you when there's a newer version of it to download.
 
           Build $SHA. Verify downloads with \`SHA256SUMS.txt\`.
           NOTES
